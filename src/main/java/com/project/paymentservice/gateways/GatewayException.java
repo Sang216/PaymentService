@@ -1,4 +1,12 @@
 package com.project.paymentservice.gateways;
 
-public class GatewayException {
+public class GatewayException extends RuntimeException {
+
+    public GatewayException(String message) {
+        super(message);
+    }
+
+    public GatewayException(String message, Throwable cause) {
+        super(message, cause);
+    }
 }
