@@ -28,6 +28,7 @@ public class PaymentController {
         this.service = service;
     }
 
+    // 201 for a new payment, 200 when the same Idempotency-Key came again.
     @PostMapping
     public ResponseEntity<PaymentResponseDto> create(@AuthenticationPrincipal Jwt jwt,
                                                      @RequestHeader("Idempotency-Key") @Size(min = 1, max = 100) String key,
@@ -47,5 +48,11 @@ public class PaymentController {
     public Map<String, String> callback(@RequestParam Map<String, String> params) {
         log.info("The browser came back from the gateway with {}. Not trusted.", params);
         return Map.of("message", "Thank you. We are checking your payment. Ask GET /payments/{id} for the status.");
+    }
+
+    // We ask the gateway what happened, and our payment follows. (id = 'gateway_reference_url', setup jwt_token from login)
+    @PostMapping("/{id}/sync")
+    public PaymentResponseDto sync(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        return PaymentResponseDto.from(service.sync(service.get(jwt.getSubject(), id)));
     }
 }

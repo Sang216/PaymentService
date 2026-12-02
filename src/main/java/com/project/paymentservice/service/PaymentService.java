@@ -1,12 +1,12 @@
 package com.project.paymentservice.service;
 
 import com.project.paymentservice.dto.CreatePaymentRequest;
-import com.project.paymentservice.gateways.GatewayException;
-import com.project.paymentservice.gateways.PaymentGateway;
+import com.project.paymentservice.gateways.*;
 import com.project.paymentservice.models.Payment;
 import com.project.paymentservice.models.PaymentStatus;
 import com.project.paymentservice.respositories.PaymentRepo;
-import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -15,15 +15,25 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.Optional;
 import java.util.UUID;
 
+import static com.project.paymentservice.gateways.GatewayStatus.*;
+import static com.project.paymentservice.models.PaymentStatus.PAID;
+
 @Service
-@RequiredArgsConstructor
 public class PaymentService {
 
+    // created = true for a new payment, false when the same key came again.
     public record Result(Payment payment, boolean created) {
     }
 
+    private static final Logger log = LoggerFactory.getLogger(PaymentService.class);
+
     private final PaymentRepo repo;
     private final PaymentGateway gateway;
+
+    public PaymentService(PaymentRepo repo, RazorpayGateway gateway) {
+        this.repo = repo;
+        this.gateway = gateway;
+    }
 
     public Payment get(String userId, UUID id) {
         return repo.findByIdAndUserId(id, userId)
@@ -41,7 +51,8 @@ public class PaymentService {
     // create
     // step 1. create a row - CREATED
     // step 2. make razorpay call to place an order - PENDING
-    // step 2. update the status of row - FAILURE
+    // step 3. update the status of row - FAILURE
+    // No database transaction stays open while we wait for the gateway: three short saves.
     public Result create(String userId,
                          String key,
                          CreatePaymentRequest request) {
@@ -58,7 +69,7 @@ public class PaymentService {
             return repeat(repo.findByUserIdAndIdempotencyKey(userId, key).orElseThrow(), request);
         }
         try {
-            PaymentGateway.Link link = gateway.createLink(payment);
+            GatewayLink link = gateway.createLink(payment);
             payment.setGatewayReference(link.id());
             payment.setPaymentUrl(link.shortUrl());
             payment.moveTo(PaymentStatus.PENDING);
@@ -82,5 +93,39 @@ public class PaymentService {
         payment.setDescription(request.description() == null ? "Payment for order " + request.orderRef()
                 : request.description());
         return payment;
+    }
+
+    // sync
+    // PENDING -> reconcile
+    // anything else -> reconciliation
+    public Payment sync(Payment payment) {
+        if (payment.getStatus() != PaymentStatus.PENDING) {
+            return payment;
+        }
+        GatewayState state = gateway.fetchState(payment);  // GET API call
+        return apply(payment, state) ? repo.save(payment) : payment;
+    }
+
+
+    // Turns the gateway's state into our status. Returns true when our payment changed.
+    private boolean apply(Payment payment, GatewayState state) {
+        switch (state.status()) {
+            case PAID -> {
+                if (state.amountPaid() != payment.getAmount() || !payment.getCurrency().equalsIgnoreCase(state.currency())) {
+                    log.warn("Payment {}: the gateway says {} {} paid, we expected {} {}. Not marked as paid.",
+                            payment.getId(), state.amountPaid(), state.currency(), payment.getAmount(), payment.getCurrency());
+                    return false;
+                }
+                payment.moveTo(PAID);
+                payment.setGatewayPaymentId(state.paymentId());
+            }
+            case EXPIRED -> payment.moveTo(PaymentStatus.EXPIRED);
+            case CANCELLED -> payment.moveTo(PaymentStatus.CANCELLED);
+            case OPEN -> {
+                return false; // nothing to change yet
+            }
+        }
+        log.info("Payment {} moved to {}", payment.getId(), payment.getStatus());
+        return true;
     }
 }
