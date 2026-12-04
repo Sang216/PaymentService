@@ -83,6 +83,7 @@ public class RazorpayGateway implements PaymentGateway {
         return "Razorpay";  // Originally this name should come from Frontend
     }
 
+    @Override
     public GatewayLink createLink(Payment payment) {
         CreatedLink link = call(() -> restClient.post().uri("/v1/payment_links").body(body(payment)).retrieve()
                 .body(CreatedLink.class));
@@ -90,6 +91,7 @@ public class RazorpayGateway implements PaymentGateway {
     }
 
     // We ask: what happened to this link? Razorpay answers with the truth, not with a guess.
+    @Override
     public GatewayState fetchState(Payment payment) {
         LinkAnswer answer = call(() -> restClient
                 .get()
